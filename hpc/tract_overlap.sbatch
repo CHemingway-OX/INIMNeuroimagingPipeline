@@ -29,7 +29,8 @@ for ses_dir in "$lst_dir/sub-$sub"/ses-*; do
     [[ -f "$ses_dir/anat/sub-${sub}_ses-${ses}_space-FLAIR_label-lesion_mask.nii.gz" ]] || continue
     found=1
     out="$BIDS_DIR/derivatives/tract_overlap/sub-$sub/ses-$ses"
-    [[ -f "$out/sub-${sub}_ses-${ses}_tract_lesion_overlap.csv" ]] && { echo "ses-$ses done, skipping"; continue; }
+    # The QC figure is written last, so a session without it is (re)computed.
+    [[ -f "$out/sub-${sub}_ses-${ses}_qc.png" ]] && { echo "ses-$ses done, skipping"; continue; }
     pixi run --locked tract-overlap --bids-dir "$BIDS_DIR" --lst-dir "$lst_dir" --sub "$sub" --ses "$ses" \
         --template "$MNI_T1_TEMPLATE" ${MNI_TEMPLATE_MASK:+--template-mask "$MNI_TEMPLATE_MASK"} --tract-dir "$TRACT_DIR" --out-dir "$out" ${RESAMPLE_TRACTS:+--resample-tracts} "${PIPELINE_ARGS[@]}"
 done

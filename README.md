@@ -281,12 +281,16 @@ sbatch --dependency=afterok:12345 hpc/tract_overlap.sbatch 001   # after the CPU
 sbatch --array=1-20 hpc/tract_overlap.sbatch --subjects-file cohort.txt
 ```
 
-Output per session: `*_tract_lesion_overlap.csv` (per tract: probability-weighted and
-thresholded overlap volume, fraction of the tract lesioned, mean/max tract probability
-inside the lesion, number of touched lesion clusters), the MNI-space FLAIR, T1w and lesion
-mask, and a JSON with native versus MNI lesion volume. Run registrations inside an
-allocation (`--fast` uses the quick ANTs preset). Inspect the registration visually
-before using the numbers; this script has not been run on real data yet.
+Output per session: `*_tract_lesion_overlap.csv` (per tract: overlap volume, fraction of the
+tract lesioned, fraction of the lesion inside the tract, number of touched lesion clusters;
+probability-weighted columns and mean/max tract probability are added only for non-binary
+tract maps), the MNI-space FLAIR, T1w and lesion mask, a JSON with native versus MNI lesion
+and brain volume, and `*_qc.png` (registered T1w against the template with lesion and the
+tract of largest overlap). The QC figure is written last; `tract_overlap.sbatch` skips a
+session only when it exists. Run registrations inside an allocation (`--fast` uses the quick
+ANTs preset). Check the QC figure before using the numbers. In the pilot the lesion volume
+was about 1.7 times larger in MNI than natively, so compare volumes only within MNI space
+until the brain-volume ratio in the JSON explains this.
 
 ## Validation and provenance
 

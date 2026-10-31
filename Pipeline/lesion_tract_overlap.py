@@ -65,13 +65,17 @@ def load_tract(path: Path, template_img: nib.Nifti1Image, resample: bool) -> np.
 
 
 def tract_overlap(lesion: np.ndarray, tract_files: list[Path], template_img: nib.Nifti1Image,
-                  threshold: float, resample: bool) -> pd.DataFrame:
+                  threshold: float, resample: bool) -> tuple[pd.DataFrame, bool]:
+    """Per-tract overlap table and whether all tract maps are binary (then no probability columns)."""
     voxel_mm3 = float(np.prod(template_img.header.get_zooms()[:3]))
     lesion_bool = lesion > 0
+    n_lesion = int(lesion_bool.sum())
     clusters, _ = ndimage.label(lesion_bool)
+    binary_only = True
     rows = []
     for path in tract_files:
         prob = load_tract(path, template_img, resample)
+        binary_only &= bool(np.all((prob == 0) | (prob == 1)))
         binary = prob >= threshold
 
         tract_vol = float(prob.sum()) * voxel_mm3
@@ -84,14 +88,53 @@ def tract_overlap(lesion: np.ndarray, tract_files: list[Path], template_img: nib
             "tract_volume_prob_mm3": tract_vol,
             "overlap_volume_prob_mm3": overlap_vol,
             "fraction_tract_lesioned_prob": overlap_vol / tract_vol if tract_vol else np.nan,
-            "tract_volume_bin_mm3": n_bin * voxel_mm3,
-            "overlap_volume_bin_mm3": n_both * voxel_mm3,
-            "fraction_tract_lesioned_bin": n_both / n_bin if n_bin else np.nan,
-            "mean_prob_in_lesion": float(prob[lesion_bool].mean()) if lesion_bool.any() else np.nan,
-            "max_prob_in_lesion": float(prob[lesion_bool].max()) if lesion_bool.any() else np.nan,
+            "tract_volume_mm3": n_bin * voxel_mm3,
+            "overlap_volume_mm3": n_both * voxel_mm3,
+            "fraction_tract_lesioned": n_both / n_bin if n_bin else np.nan,
+            "fraction_lesion_in_tract": n_both / n_lesion if n_lesion else np.nan,
+            "mean_prob_in_lesion": float(prob[lesion_bool].mean()) if n_lesion else np.nan,
+            "max_prob_in_lesion": float(prob[lesion_bool].max()) if n_lesion else np.nan,
             "n_lesion_clusters_touching": int(np.count_nonzero(np.unique(clusters[binary & lesion_bool]))),
+            "_path": str(path),
         })
-    return pd.DataFrame(rows).sort_values("overlap_volume_prob_mm3", ascending=False)
+    table = pd.DataFrame(rows)
+    if binary_only:
+        # The probability columns would repeat the thresholded ones.
+        table = table.drop(columns=[c for c in table if c.endswith("_prob_mm3") or c.endswith("_prob")
+                                    or c == "fraction_tract_lesioned_prob" or c in ("mean_prob_in_lesion", "max_prob_in_lesion")])
+    return table.sort_values("overlap_volume_mm3", ascending=False), binary_only
+
+
+def write_qc_figure(out_path: Path, subject_t1: np.ndarray, template: np.ndarray, brain_mask: np.ndarray,
+                    lesion: np.ndarray, tract: np.ndarray | None, tract_name: str, title: str) -> None:
+    """Axial slices through the lesion: registered T1w (top) against the template (bottom)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    lesion_bool = lesion > 0
+    if lesion_bool.any():
+        z_lesion = np.nonzero(lesion_bool)[2]
+        slices = [int(z_lesion.min() + (z_lesion.max() - z_lesion.min()) * f) for f in (0.3, 0.5, 0.7)]
+    else:
+        centre = template.shape[2] // 2
+        slices = [centre - 15, centre, centre + 15]
+    fig, axes = plt.subplots(2, 3, figsize=(15, 10))
+    for col, z in enumerate(slices):
+        for row, (image, name) in enumerate(((subject_t1, "Subject T1w in MNI"), (template, "Template T1w"))):
+            ax = axes[row, col]
+            ax.imshow(np.rot90(image[:, :, z]), cmap="gray", vmax=np.percentile(image[brain_mask > 0], 99))
+            ax.contour(np.rot90(brain_mask[:, :, z] > 0), [0.5], colors="c", linewidths=0.6)
+            if tract is not None:
+                ax.contour(np.rot90(tract[:, :, z] >= 0.5), [0.5], colors="y", linewidths=0.8)
+            if row == 0 and lesion_bool[:, :, z].any():
+                ax.contour(np.rot90(lesion_bool[:, :, z]), [0.5], colors="r", linewidths=1.0)
+            ax.set_title(f"{name}, z={z}")
+            ax.axis("off")
+    fig.suptitle(f"{title}\ncyan: template brain mask, red: lesion, yellow: {tract_name} (largest overlap)")
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=90)
+    plt.close(fig)
 
 
 def main() -> None:
@@ -153,18 +196,35 @@ def main() -> None:
     ants.image_write(regs["t1_to_mni"]["warpedmovout"], str(args.out_dir / f"{label}_space-MNI_T1w.nii.gz"))
     ants.image_write(lesion_mni, str(args.out_dir / f"{label}_space-MNI_label-lesion_mask.nii.gz"))
 
-    table = tract_overlap(lesion_mni.numpy(), tract_files, nib.load(str(args.template)), args.tract_threshold,
-                          args.resample_tracts)
+    template_img = nib.load(str(args.template))
+    table, binary_only = tract_overlap(lesion_mni.numpy(), tract_files, template_img, args.tract_threshold,
+                                       args.resample_tracts)
+    top = table.iloc[0]
+    top_path = Path(top["_path"])
+    table = table.drop(columns="_path")
     csv_path = args.out_dir / f"{label}_tract_lesion_overlap.csv"
     table.to_csv(csv_path, index=False)
 
+    t1_mni = regs["t1_to_mni"]["warpedmovout"]
     native_mm3 = float(lesion.numpy().astype(bool).sum() * np.prod(lesion.spacing))
     mni_mm3 = float(lesion_mni.numpy().sum() * np.prod(template.spacing))
+    # Brain volume of the registration images shows how much the T1w was scaled to the template.
+    brain_native_mm3 = float((t1.numpy() > 0).sum() * np.prod(t1.spacing))
+    brain_mni_mm3 = float((t1_mni.numpy() > 0).sum() * np.prod(template.spacing))
     (args.out_dir / f"{label}_tract_lesion_overlap.json").write_text(json.dumps({
         "flair": str(flair_path), "t1": str(t1_path), "lesion": str(lesion_path), "template": str(args.template),
-        "tract_dir": str(args.tract_dir), "tract_threshold": args.tract_threshold,
+        "tract_dir": str(args.tract_dir), "tract_threshold": args.tract_threshold, "tracts_binary": binary_only,
         "lesion_volume_native_mm3": native_mm3, "lesion_volume_mni_mm3": mni_mm3,
+        "lesion_volume_ratio_mni_to_native": mni_mm3 / native_mm3 if native_mm3 else None,
+        "brain_volume_native_mm3": brain_native_mm3, "brain_volume_mni_mm3": brain_mni_mm3,
+        "brain_volume_ratio_mni_to_native": brain_mni_mm3 / brain_native_mm3 if brain_native_mm3 else None,
     }, indent=2))
+
+    brain_mask = nib.load(str(args.template_mask)).get_fdata() if args.template_mask else (template.numpy() > 0)
+    # Written last: hpc/tract_overlap.sbatch treats this file as the marker of a finished session.
+    write_qc_figure(args.out_dir / f"{label}_qc.png", t1_mni.numpy(), template.numpy(), brain_mask,
+                    lesion_mni.numpy(), load_tract(top_path, template_img, args.resample_tracts),
+                    str(top["tract"]), label)
 
     if not args.keep_transforms:
         for name in transforms:
@@ -172,7 +232,8 @@ def main() -> None:
         for reg in regs.values():
             for name in reg["invtransforms"]:
                 Path(name).unlink(missing_ok=True)
-    print(f"Lesion volume native {native_mm3:.0f} mm3, in MNI {mni_mm3:.0f} mm3")
+    print(f"Lesion volume native {native_mm3:.0f} mm3, in MNI {mni_mm3:.0f} mm3; "
+          f"brain volume native {brain_native_mm3:.0f} mm3, in MNI {brain_mni_mm3:.0f} mm3")
     print(table.head(10).to_string(index=False))
     print(f"Wrote {csv_path}")
 

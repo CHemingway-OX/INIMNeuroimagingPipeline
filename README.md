@@ -292,6 +292,30 @@ ANTs preset). Check the QC figure before using the numbers. In the pilot the les
 was about 1.7 times larger in MNI than natively, so compare volumes only within MNI space
 until the brain-volume ratio in the JSON explains this.
 
+### Tract overlap for a cohort that lives on a workstation
+
+`hpc/tract_driver.py` is the companion of `cohort_driver.py` (same directory; copy both to the
+workstation). It reads the LST-AI results that `cohort_driver.py` fetched into its `--local-out`,
+uploads only the lesion mask and the skull-stripped T1w and FLAIR of each session to a
+dedicated staging directory (use another one than for `cohort_driver.py`), runs
+`hpc/tract_overlap.sbatch`, fetches `derivatives/tract_overlap/<sub>` into the same
+`--local-out`, verifies every file by SHA-256 and deletes the subject from the HPC. Atlas and
+template come from the HPC configuration (`hpc/config.local.sh`), so nothing else is uploaded.
+
+```bash
+python3 hpc/tract_driver.py --local-out /mnt/e/COHORT/hpc_results \
+    --remote-bids /data2/core-nrad-liebig/chemingw/INIM_NIPipeline/staging/COHORT_tracts --all
+python3 hpc/tract_driver.py ... --status      # progress and failures
+python3 hpc/tract_driver.py ... --retry-failed
+python3 hpc/tract_driver.py ... --reset 394   # recompute; old results go to .tract_driver/reset_backup/
+python3 hpc/tract_driver.py ... -- --fast     # options for lesion_tract_overlap.py after "--"
+```
+
+Subjects whose sessions lack a lesion mask or the skull-stripped images in `temp/` are
+skipped with the reason in the state (`<local-out>/.tract_driver/state.json`). Up to
+`--max-on-hpc` subjects (default 10) are on the HPC at a time. A subject counts as finished
+only if the job wrote a `*_qc.png`. Tests: `tests/test_tract_driver.py`.
+
 ## Validation and provenance
 
 `pixi run check` imports dependencies and checks entry-point help and Bash syntax.

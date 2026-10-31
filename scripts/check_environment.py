@@ -24,6 +24,8 @@ def main():
         "run_scripts/run_lesioninpainting.py",
         "Pipeline/generate_structural_qc.py",
         "Pipeline/collect_structural_metrics.py",
+        "Pipeline/lesion_tract_overlap.py",
+        "scripts/prepare_atlas.py",
     ):
         subprocess.run([sys.executable, str(ROOT / script), "--help"],
                        cwd=ROOT, check=True, stdout=subprocess.DEVNULL)

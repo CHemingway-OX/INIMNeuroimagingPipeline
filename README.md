@@ -167,6 +167,49 @@ Existing FastSurfer outputs will be reused: do not mix prior `latest` image
 results with this pinned version without deciding how to handle that version
 change. Use a fresh BIDS derivative location/cohort copy for the first pilot.
 
+## Lesion-tract overlap in MNI space
+
+`Pipeline/lesion_tract_overlap.py` registers a session's FLAIR to its T1w (rigid) and the
+T1w to a T1w template in the space of the tract atlas (ANTs SyN), warps the LST-AI lesion mask with the same
+transforms and intersects it with probabilistic tract maps. The template and the tract
+atlas are not part of this repository; the tract maps (one NIfTI per tract) must lie on
+the template grid.
+
+Atlas and template preparation (internet node; the HCP1065 zip `hcp1065_avg_tracts_nifti.zip`
+from the [atlas releases](https://github.com/data-others/atlas/releases) must be on the HPC):
+
+```bash
+pixi run --locked prepare-atlas --dest "$PIXI_CACHE_DIR/atlas" --tract-zip /path/to/hcp1065_avg_tracts_nifti.zip
+```
+
+This fetches the TemplateFlow `MNI152NLin2009aAsym` T1w template and brain mask, unpacks
+the tract maps and prints the `config.local.sh` lines. The HCP1065 maps are binary masks
+at 0.5 mm, so they need `--resample-tracts` (`RESAMPLE_TRACTS=1` on the HPC). That the
+atlas and template share one space is assumed from the headers, so check an overlay.
+
+```bash
+pixi run --locked tract-overlap --bids-dir "$BIDS_DIR" --sub 001 --ses 01 \
+  --template /path/to/template_T1w.nii.gz --template-mask /path/to/template_brainmask.nii.gz --tract-dir /path/to/tract_probmaps \
+  --out-dir "$BIDS_DIR/derivatives/tract_overlap/sub-001/ses-01"
+```
+
+On the HPC use the CPU template (no GPU, no container). Set `MNI_T1_TEMPLATE`, `TRACT_DIR` and
+optionally `MNI_TEMPLATE_MASK` in `hpc/config.local.sh`; it processes all sessions of a subject that have an
+LST-AI mask and skips finished ones:
+
+```bash
+sbatch hpc/tract_overlap.sbatch 001
+sbatch --dependency=afterok:12345 hpc/tract_overlap.sbatch 001   # after the CPU stage job
+sbatch --array=1-20 hpc/tract_overlap.sbatch --subjects-file cohort.txt
+```
+
+Output per session: `*_tract_lesion_overlap.csv` (per tract: probability-weighted and
+thresholded overlap volume, fraction of the tract lesioned, mean/max tract probability
+inside the lesion, number of touched lesion clusters), the MNI-space FLAIR, T1w and lesion
+mask, and a JSON with native versus MNI lesion volume. Run registrations inside an
+allocation (`--fast` uses the quick ANTs preset). Inspect the registration visually
+before using the numbers; this script has not been run on real data yet.
+
 ## Validation and provenance
 
 `pixi run check` imports dependencies and checks entry-point help and Bash syntax.

@@ -384,7 +384,7 @@ Resource requests are untested estimates; ECLARE dominates for subjects with 2D 
 `hpc/preproc_driver.py` works like `cohort_driver.py` (copy `hpc/` to the workstation; Python 3.8+,
 no packages). Per subject it uploads only the T1w/T2w/FLAIR/PDw images and sidecars to
 `<remote-bids>/rawdata`, runs `hpc/preproc.sbatch` with the output `<remote-bids>/preproc`, fetches
-the subject's results into `--local-out`, verifies them by SHA-256, removes the subject from the
+ the subject's results into `--local-out`, verifies them by SHA-256, removes the subject from the
 HPC and rebuilds the cohort report.
 
 ```bash
@@ -406,6 +406,7 @@ Caveats, verified only from the tools' source code, not on data: HACA3+ writes i
 averages slices with brain, assuming the third axis is axial). HACA3+ itself has no artifact output;
 the artifact score comes from the separate artifact_scoring model of the same group. The container
 build, GPU runs and scientific outputs still need a pilot on the HPC.
+
 
 ## Validation and provenance
 

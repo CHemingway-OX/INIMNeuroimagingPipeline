@@ -13,6 +13,11 @@ IMAGES = {
     "lst": ("lst-ai-1.2.0.sif", "jqmcginnis/lst-ai@sha256:2b2a0d6454e6efff60a350df3c650ae9584f1926338dec7842f9e71912cc6c85"),
     "lit": ("lit-0.5.0.sif", "deepmi/lit@sha256:7de676ab1a2141bc2fab04719c2a1bcbbedb0e9c2b0cf9b1b84f19a9c2fa746a"),
 }
+# Images built from a definition in this repository (no registry source): SIF name and definition.
+# Build with scripts/prepare_preproc_image.py; with Docker, set PREPROC_DOCKER_IMAGE.
+BUILT_IMAGES = {
+    "preproc": ("inim-preproc-1.0.0.sif", "hpc/singularity/inim-preproc.def"),
+}
 
 def runtime():
     name = os.environ.get("CONTAINER_RUNTIME", "docker")
@@ -21,11 +26,15 @@ def runtime():
     return name
 
 def image_path(tool):
-    default = Path(os.environ.get("CONTAINER_DIR", str(ROOT / "containers"))) / IMAGES[tool][0]
+    name = IMAGES[tool][0] if tool in IMAGES else BUILT_IMAGES[tool][0]
+    default = Path(os.environ.get("CONTAINER_DIR", str(ROOT / "containers"))) / name
     return Path(os.environ.get(f"{tool.upper()}_SIF", str(default))).expanduser().resolve()
 
 def docker_image(tool):
-    return os.environ.get(f"{tool.upper()}_DOCKER_IMAGE", IMAGES[tool][1])
+    image = os.environ.get(f"{tool.upper()}_DOCKER_IMAGE", IMAGES[tool][1] if tool in IMAGES else None)
+    if not image:
+        raise ValueError(f"No Docker image for {tool}: set {tool.upper()}_DOCKER_IMAGE or use Singularity/Apptainer")
+    return image
 
 def build_command(tool, args, binds=(), gpu=False, workdir=None, home=None):
     name = runtime()
@@ -56,7 +65,8 @@ def build_command(tool, args, binds=(), gpu=False, workdir=None, home=None):
     else:
         image = image_path(tool)
         if not image.is_file():
-            raise FileNotFoundError(f"Missing image: {image}. Run pixi run prepare-images first.")
+            task = "prepare-preproc-image" if tool in BUILT_IMAGES else "prepare-images"
+            raise FileNotFoundError(f"Missing image: {image}. Run pixi run {task} first.")
         cmd = [name, "exec", "--cleanenv", "--no-mount", "home,cwd"]
         if home:
             # --no-mount home suppresses the --home mount; the caller binds it.
@@ -81,7 +91,7 @@ def run_container(tool, args, binds=(), gpu=False, workdir=None, home=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tool", required=True, choices=IMAGES)
+    parser.add_argument("--tool", required=True, choices=[*IMAGES, *BUILT_IMAGES])
     parser.add_argument("--bind", action="append", default=[])
     parser.add_argument("--gpu", action="store_true")
     parser.add_argument("--workdir")

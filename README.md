@@ -316,6 +316,97 @@ skipped with the reason in the state (`<local-out>/.tract_driver/state.json`). U
 `--max-on-hpc` subjects (default 10) are on the HPC at a time. A subject counts as finished
 only if the job wrote a `*_qc.png`. Tests: `tests/test_tract_driver.py`.
 
+## Preprocessing into a harmonized BIDS dataset
+
+`Pipeline/preproc_bids.py` runs before the segmentation pipeline. It writes a **new** BIDS dataset
+(never inside the input dataset) that can then be the input of `struct_bids.sh` / `cohort_driver.py`.
+Only T1w, T2w, FLAIR and PDw images are processed (the contrasts HACA3+ supports); other modalities
+and contrast-enhanced T1w (`ce-` entity or "gadolinium" in the name) are not carried over.
+
+| Step | Tool | Where |
+| --- | --- | --- |
+| Artifact severity score of the raw image | [artifact_scoring](https://github.com/shays15/artifact_scoring) | container, GPU |
+| N4 bias field correction | ANTs (antspyx) | pixi environment |
+| Super-resolution, only 2D images with anisotropic voxels | [ECLARE](https://github.com/sremedios/eclare) | container, GPU |
+| Rigid registration to MNI152NLin2009aAsym, 1 mm 192×224×192 | ANTs | pixi environment |
+| Brain extraction | [HD-BET](https://github.com/MIC-DKFZ/HD-BET) | container, GPU |
+| Contrast harmonization, all images of a session as sources | [HACA3+](https://github.com/shays15/haca3-plus) | container, GPU |
+
+* **Super-resolution** runs when the image is not declared `MRAcquisitionType: 3D` in its sidecar, the
+  slice spacing is at least `--sr-min-slice` (1.5 mm) and slice/in-plane spacing is at least
+  `--sr-min-ratio` (1.5). In-plane spacing finer than `--sr-inplane-res` (1 mm) is resampled to it
+  first, because ECLARE upsamples to the in-plane resolution and the result goes to 1 mm anyway.
+  ECLARE trains a network per image (self-supervised); budget GPU time per 2D image.
+* **Registration**: every image is registered to the session's reference image (T1w if available,
+  else the finest image), the reference to the template; both transforms are applied in one
+  resampling onto the 192×224×192 grid that HACA3+ expects, centred on the template.
+* **Harmonization** needs a target per contrast (`HACA3_TARGETS`): either a directory with
+  preprocessed target images `T1w.nii.gz`, `T2w.nii.gz`, `FLAIR.nii.gz`, `PDw.nii.gz`, or a JSON file
+  `{"T1w": [θ1, θ2], ...}` (optional `"eta"`, `"norm"`). To build image targets from a reference
+  session (e.g. a good scan from the main scanner), run that subject with `--skip-harmonization` and
+  copy its `derivatives/inim_preproc/.../*_space-MNI152NLin2009aAsym_desc-brain_<contrast>.nii.gz`
+  into the target directory under the contrast name. Changing the targets later recomputes only the
+  harmonization.
+* **Output**: `sub-*/ses-*/anat/<input file name>.nii.gz` (harmonized, skull-stripped, MNI grid) with
+  the input sidecar plus `SkullStripped`, `Sources`, `SpatialReference` and `InimPreprocessing`
+  (steps, super-resolution decision, θ, artifact score, container versions). `dataset_description.json`,
+  `participants.tsv` and `sub-*_sessions.tsv` are copied. Intermediate images (N4, bias field, ECLARE,
+  registered, brain mask), transforms and θ tables are under `derivatives/inim_preproc/sub-*/`.
+* **QC**: `derivatives/inim_preproc/qc/sub-*/sub-*_preproc_qc.html` per subject (all sessions and
+  contrasts, a single file): θ of every image in the HACA3+ contrast space as in Zuo et al. 2023
+  ([doi:10.1016/j.compmedimag.2023.102285](https://doi.org/10.1016/j.compmedimag.2023.102285)), with
+  the harmonization targets; artifact scores; per image raw, bias field, ECLARE, registration with the
+  template brain outline, HD-BET mask, output and intensity histograms. Images above
+  `ARTIFACT_THRESHOLD` are framed red and listed at the top, as are brain masks with implausible
+  volume (outside 800–2200 ml) or Dice < 0.85 against the template brain mask. The artifact score has
+  no published cut-off, so choose `ARTIFACT_THRESHOLD` after a pilot. The cohort report
+  `derivatives/inim_preproc/qc/index.html` (θ scatter of all images, subject links) flags scores above
+  median + 3·MAD of the same contrast in addition (`python3 hpc/preproc_common.py --preproc-dir ...`).
+
+Setup on the HPC (internet node). The container is built from `hpc/singularity/inim-preproc.def`,
+because HD-BET, ECLARE and HACA3+ publish no ready image; it needs `singularity build --fakeroot`
+(otherwise build it elsewhere and set `PREPROC_SIF`). The template comes from `prepare-atlas`.
+
+```bash
+pixi run --locked prepare-preproc-image
+# Pin the commits it records in containers/inim-preproc-1.0.0.json for later builds:
+# pixi run --locked prepare-preproc-image --build-arg HACA3_PLUS_REF=<commit> --build-arg ARTIFACT_SCORING_REF=<commit>
+# hpc/config.local.sh: MNI_T1_TEMPLATE, MNI_TEMPLATE_MASK, HACA3_TARGETS, optionally ARTIFACT_THRESHOLD
+BIDS_DIR=/path/BIDS PREPROC_OUT=/path/BIDS_preproc sbatch hpc/preproc.sbatch 001
+```
+
+The job (`jobs-gpu`, one A100, 8 CPUs, 48 GiB, 8 h) processes all sessions of a subject and skips
+complete sessions on rerun; a failed session does not stop the others, but the job then fails.
+Resource requests are untested estimates; ECLARE dominates for subjects with 2D images.
+
+### Preprocessing a cohort that lives on a workstation
+
+`hpc/preproc_driver.py` works like `cohort_driver.py` (copy `hpc/` to the workstation; Python 3.8+,
+no packages). Per subject it uploads only the T1w/T2w/FLAIR/PDw images and sidecars to
+`<remote-bids>/rawdata`, runs `hpc/preproc.sbatch` with the output `<remote-bids>/preproc`, fetches
+the subject's results into `--local-out`, verifies them by SHA-256, removes the subject from the
+HPC and rebuilds the cohort report.
+
+```bash
+python3 hpc/preproc_driver.py --local-bids /mnt/e/COHORT/BIDS --local-out /mnt/e/COHORT/BIDS_preproc \
+    --remote-bids /data2/core-nrad-liebig/chemingw/INIM_NIPipeline/staging/COHORT_preproc --all
+python3 hpc/preproc_driver.py ... --status
+python3 hpc/preproc_driver.py ... --retry-failed
+python3 hpc/preproc_driver.py ... --reset 394                 # results go to .preproc_driver/reset_backup/
+python3 hpc/preproc_driver.py ... --exclude-sessions sub-072_ses-2
+python3 hpc/preproc_driver.py ... -- --skip-harmonization      # options for preproc_bids.py after "--"
+```
+
+`--max-on-hpc` (default 4) bounds the subjects on the HPC, and so the GPUs requested at a time.
+`--local-out` must not lie inside `--local-bids`. The state is in `<local-out>/.preproc_driver/`.
+Tests: `tests/test_preproc.py` (fake container and fake ANTs steps; no imaging results are checked).
+
+Caveats, verified only from the tools' source code, not on data: HACA3+ writes its result as
+`<prefix>_harmonized_fusion.nii.gz` and θ only with `--save-intermediate` (per slice; the pipeline
+averages slices with brain, assuming the third axis is axial). HACA3+ itself has no artifact output;
+the artifact score comes from the separate artifact_scoring model of the same group. The container
+build, GPU runs and scientific outputs still need a pilot on the HPC.
+
 ## Validation and provenance
 
 `pixi run check` imports dependencies and checks entry-point help and Bash syntax.

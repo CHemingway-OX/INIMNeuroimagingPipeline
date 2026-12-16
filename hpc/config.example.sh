@@ -16,3 +16,13 @@ unset LIT_REPO
 # export MNI_TEMPLATE_MASK=/data/core-nrad-liebig/chemingw/INIM_NIPipeline/atlas/template_brainmask.nii.gz
 # export TRACT_DIR=/data/core-nrad-liebig/chemingw/INIM_NIPipeline/atlas/tract_probmaps
 # export RESAMPLE_TRACTS=1   # needed for the 0.5 mm HCP1065 maps on a 1 mm template
+# Preprocessing into a new BIDS dataset (hpc/preproc.sbatch; also uses MNI_T1_TEMPLATE and
+# MNI_TEMPLATE_MASK above). Output BIDS directory; set in the environment by hpc/preproc_driver.py.
+export PREPROC_OUT="${PREPROC_OUT:-/replace/with/BIDS_preproc}"
+# HACA3+ targets: a directory with preprocessed <contrast>.nii.gz images (T1w, T2w, FLAIR, PDw) or a
+# JSON file {"T1w": [theta1, theta2], ...}. Not needed with --skip-harmonization.
+# export HACA3_TARGETS=/data/core-nrad-liebig/chemingw/INIM_NIPipeline/haca3_targets
+# Flag images above this artifact score in the subject reports (no published cut-off; choose after a pilot).
+# export ARTIFACT_THRESHOLD=
+# Container built by pixi run prepare-preproc-image (default: $CONTAINER_DIR/inim-preproc-1.0.0.sif).
+# export PREPROC_SIF=/path/to/inim-preproc-1.0.0.sif

@@ -26,10 +26,15 @@ def main():
         "Pipeline/collect_structural_metrics.py",
         "Pipeline/lesion_tract_overlap.py",
         "scripts/prepare_atlas.py",
+        "scripts/prepare_preproc_image.py",
+        "Pipeline/preproc_bids.py",
+        "Pipeline/preproc_qc.py",
+        "hpc/preproc_driver.py",
     ):
         subprocess.run([sys.executable, str(ROOT / script), "--help"],
                        cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["bash", "-n", str(ROOT / "Pipeline/struct_bids.sh")], check=True)
+    subprocess.run(["bash", "-n", str(ROOT / "hpc/preproc.sbatch")], check=True)
     subprocess.run(["bash", str(ROOT / "Pipeline/struct_bids.sh"), "--help"],
                    check=True, stdout=subprocess.DEVNULL)
     print("Python imports and CLI checks passed. Containers, FreeSurfer and imaging outputs were not tested.")

@@ -137,36 +137,93 @@ def _clean_keys(row):
     return {(k or '').strip(): (v or '').strip() for k, v in row.items()}
 
 
-def parse_haca3_thetas(sources_txt: Path, n_sources: int, foreground=None, min_foreground=0.01):
-    """Mean theta per source image from haca3-test's per-slice <prefix>_sources.txt.
+def parse_haca3_thetas(sources_txt: Path, n_sources: int, min_background_rows=3):
+    """{'theta': [t1, t2], 'eta': [e1, e2], 'slices': n} per source image (or None) from haca3-test's
+    per-slice <prefix>_sources.txt (axial slices of the 224-padded volume).
 
-    foreground: {source index: fraction of non-zero voxels per slice}; slices below min_foreground
-    are ignored (as haca3-encode does). Without it the median over all slices is used.
+    Empty slices all receive the same code; a (theta, eta) row that occurs at least
+    min_background_rows times in the file is taken as background and left out. The median over the
+    remaining slices is robust to the extreme codes of slices with little brain. (haca3-test itself
+    averages a fixed central slab of 20 slices for target images; haca3-encode averages slices with
+    at least 1 % foreground.)
     """
-    per_source = {i: [] for i in range(n_sources)}
+    rows = []
     with Path(sources_txt).open(newline='') as stream:
-        reader = csv.DictReader(stream)
-        for row in map(_clean_keys, reader):
+        for row in map(_clean_keys, csv.DictReader(stream)):
             name = row.get('img', '')
             if not name.startswith('source'):
                 continue
-            index = int(name[len('source'):])
-            thetas = [float(v) for k, v in row.items() if k.lower().startswith('theta') and v != '']
-            if index in per_source and thetas:
-                per_source[index].append(thetas)
+            theta = tuple(row[k] for k in sorted(row) if k.lower().startswith('theta') and row[k] != '')
+            eta = tuple(row[k] for k in sorted(row) if k.lower().startswith('eta') and row[k] != '')
+            if theta:
+                rows.append((int(name[len('source'):]), theta, eta))
+    counts = {}
+    for _, theta, eta in rows:
+        counts[theta + eta] = counts.get(theta + eta, 0) + 1
+    background = {key for key, n in counts.items() if n >= min_background_rows}
+    per_source = {i: [] for i in range(n_sources)}
+    for index, theta, eta in rows:
+        if index in per_source and theta + eta not in background:
+            per_source[index].append((theta, eta))
     result = []
     for i in range(n_sources):
-        values = np.array(per_source[i], dtype=float)
-        if values.size == 0:
+        if not per_source[i]:
             result.append(None)
             continue
-        fg = None if foreground is None else foreground.get(i)
-        if fg is not None and len(fg) == len(values) and (np.asarray(fg) >= min_foreground).any():
-            keep = np.asarray(fg) >= min_foreground
-            result.append(values[keep].mean(axis=0).round(6).tolist())
-        else:
-            result.append(np.median(values, axis=0).round(6).tolist())
+        thetas = np.array([[float(v) for v in theta] for theta, _ in per_source[i]])
+        etas = [[float(v) for v in eta] for _, eta in per_source[i] if eta]
+        result.append({'theta': np.median(thetas, axis=0).round(6).tolist(),
+                       'eta': np.median(np.array(etas), axis=0).round(6).tolist() if etas else None,
+                       'slices': len(per_source[i])})
     return result
+
+
+THETA_METHOD = 'median over non-background axial slices of haca3-test sources.txt'
+
+
+def theta_entry(parsed):
+    return ({'theta': None, 'eta': None} if parsed is None else
+            {'theta': parsed['theta'], 'eta': parsed['eta'], 'theta_method': THETA_METHOD})
+
+
+def refresh_thetas(out_root: Path, subjects=None):
+    """Recompute theta/eta of finished sessions from the kept *_sources.txt tables (no HACA3+ rerun) and
+    update theta.json, the session record and the output sidecars. Returns the subjects changed."""
+    out_root = Path(out_root)
+    deriv = out_root / pc.DERIV
+    changed = set()
+    for marker in sorted(deriv.glob('sub-*/**/anat/*_preproc.json')):
+        sub = marker.relative_to(deriv).parts[0]
+        if subjects and sub not in subjects:
+            continue
+        record = read_json(marker)
+        scans = record.get('scans', [])
+        harmonized = [s['files'].get('harmonized') for s in scans]
+        if not scans or not all(harmonized):
+            continue
+        out_dir = out_root / Path(harmonized[0]).parent
+        sources = sorted(out_dir.glob('*_sources.txt'))
+        if not sources:
+            log.warning('%s: no *_sources.txt in %s', marker.name, out_dir)
+            continue
+        thetas_file = out_dir / 'theta.json'
+        thetas = read_json(thetas_file)
+        for scan, parsed in zip(scans, parse_haca3_thetas(sources[0], len(scans))):
+            entry = theta_entry(parsed)
+            thetas.setdefault(scan['key'], {}).update(entry)
+            scan['theta'], scan['eta'] = entry['theta'], entry['eta']
+            final = scan['files'].get('final')
+            sidecar_path = out_root / Path(final).with_name(pc.strip_nii(Path(final).name) + '.json') if final else None
+            if sidecar_path and sidecar_path.exists():
+                sidecar = read_json(sidecar_path)
+                sidecar.setdefault('InimPreprocessing', {}).update(
+                    {'Theta': entry['theta'], 'Eta': entry['eta'], 'ThetaMethod': THETA_METHOD})
+                write_json(sidecar_path, sidecar)
+        write_json(thetas_file, thetas)
+        write_json(marker, record)
+        changed.add(sub)
+        log.info('%s: theta recomputed from %s', marker.name, sources[0].name)
+    return sorted(changed)
 
 
 def parse_haca3_targets(targets_txt: Path):
@@ -475,7 +532,8 @@ class Preprocessor:
         thetas = read_json(thetas_file)
         for rec in records:
             entry = thetas.get(rec['key'], {})
-            rec['theta'], rec['target_theta'] = entry.get('theta'), entry.get('target_theta')
+            rec['theta'], rec['eta'] = entry.get('theta'), entry.get('eta')
+            rec['target_theta'] = entry.get('target_theta')
             rec['harmonization_target'] = (Path(targets[rec['contrast']]).name if mode == 'image'
                                            else f'theta {targets[rec["contrast"]]["theta"]}')
 
@@ -483,16 +541,8 @@ class Preprocessor:
         result = {r['key']: {} for r in records}
         sources = sorted(intermediate.glob('*_sources.txt'))
         if sources:
-            # Weight slices by foreground in the preprocessed 224^3 source volumes (axial = third axis).
-            foreground = {}
-            prefix = sources[0].name[:-len('_sources.txt')]
-            for i in range(len(records)):
-                path = intermediate / f'{prefix}_source{i}.nii.gz'
-                if path.exists():
-                    data = np.asanyarray(nib.load(str(path)).dataobj)
-                    foreground[i] = (data > 0).mean(axis=(0, 1)).tolist()
-            for rec, theta in zip(records, parse_haca3_thetas(sources[0], len(records), foreground)):
-                result[rec['key']]['theta'] = theta
+            for rec, parsed in zip(records, parse_haca3_thetas(sources[0], len(records))):
+                result[rec['key']].update(theta_entry(parsed))
             for path in sources + sorted(intermediate.glob('*_targets.txt')):
                 shutil.copy2(path, out_dir / path.name)
         else:
@@ -551,6 +601,7 @@ class Preprocessor:
                     'SuperResolution': rec['super_resolution'], 'SuperResolutionDecision': rec['sr_reason'],
                     'RegistrationReference': rec['reference'], 'Harmonized': bool(self.targets),
                     'HarmonizationTarget': rec.get('harmonization_target'), 'Theta': rec.get('theta'),
+                    'Eta': rec.get('eta'), 'ThetaMethod': THETA_METHOD,
                     'ArtifactScore': rec.get('artifact_score'), 'Container': self.image_record.get('versions'),
                 },
             })

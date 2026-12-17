@@ -12,6 +12,11 @@ highlighted, and per image the raw image, the bias field, the super-resolved ima
 acquisitions), the registration, the brain mask and the harmonized result.
 
   pixi run --locked preproc-qc --out-dir OUT --bids-dir BIDS --subjects 001 --template TEMPLATE
+
+With --refresh-theta, theta and eta are first recomputed from the kept HACA3+ tables
+(haca3-*/*_sources.txt) with the current method, without rerunning HACA3+; the subject reports and
+the cohort report are then rewritten. Use it for results of version 1.0.0, whose theta included
+empty slices.
 """
 from __future__ import annotations
 
@@ -348,12 +353,24 @@ def main(argv=None):
     p.add_argument('--template', type=Path, help='Template used for the registration.')
     p.add_argument('--template-mask', type=Path, help='Brain mask of the template (outline in the figures).')
     p.add_argument('--artifact-threshold', type=float)
+    p.add_argument('--artifact-mad', type=float, default=3.0, help='Outlier rule of the cohort report. Default: 3')
+    p.add_argument('--refresh-theta', action='store_true',
+                   help='Recompute theta/eta from the kept HACA3+ tables first, then rewrite the cohort report too.')
     args = p.parse_args(argv)
     subjects = ([s if s.startswith('sub-') else 'sub-' + s for s in args.subjects.split(',')] if args.subjects
                 else sorted(p.name for p in (args.out_dir / pc.DERIV).glob('sub-*') if p.is_dir()))
+    if args.refresh_theta:
+        import logging
+        logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', stream=sys.stdout)
+        sys.path.insert(0, str(ROOT / 'Pipeline'))
+        from preproc_bids import refresh_thetas
+        changed = refresh_thetas(args.out_dir, set(subjects))
+        print(f'theta recomputed for {len(changed)} subject(s)')
     for sub in subjects:
         print(write_subject_report(args.out_dir, sub, args.template, args.artifact_threshold, args.bids_dir,
                                    args.template_mask))
+    if args.refresh_theta:
+        print(pc.write_cohort_report(args.out_dir, args.artifact_mad, args.artifact_threshold))
 
 
 if __name__ == '__main__':

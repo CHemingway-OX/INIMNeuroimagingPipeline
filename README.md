@@ -347,6 +347,12 @@ and contrast-enhanced T1w (`ce-` entity or "gadolinium" in the name) are not car
   copy its `derivatives/inim_preproc/.../*_space-MNI152NLin2009aAsym_desc-brain_<contrast>.nii.gz`
   into the target directory under the contrast name. Changing the targets later recomputes only the
   harmonization.
+* **θ in the reports** is the median over the non-background axial slices of HACA3+'s per-slice table
+  (`haca3-*/*_sources.txt`, kept beside the harmonized images); empty slices all get the same code and
+  are left out. Target θ (image mode) is HACA3+'s own mean over a central slab of 20 slices. Results
+  whose θ still included the empty slices (θ₁ identical for every image) are corrected without
+  rerunning HACA3+: `pixi run --locked preproc-qc --out-dir OUT --bids-dir BIDS --template TEMPLATE
+  --refresh-theta` (rewrites theta.json, the session records, sidecars and all reports).
 * **Output**: `sub-*/ses-*/anat/<input file name>.nii.gz` (harmonized, skull-stripped, MNI grid) with
   the input sidecar plus `SkullStripped`, `Sources`, `SpatialReference` and `InimPreprocessing`
   (steps, super-resolution decision, θ, artifact score, container versions). `dataset_description.json`,

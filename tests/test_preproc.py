@@ -65,7 +65,8 @@ elif cmd[0] == 'haca3-test':
     prefix = Path(outs[0]).name.replace('.nii.gz', '')
     rows = ['img,slice,theta0,theta1,eta0,eta1']
     for i in range(len(sources)):
-        rows += [f'source{i},slice{j:03d},{0.1 * (i + 1) + 0.01 * j:.6f},{0.5 - 0.1 * i:.6f},0.3,0.5' for j in range(4)]
+        rows += ['source%d,slice%03d,-49.112076,127.509087,0.245298,-0.289704' % (i, j) for j in range(3)]  # empty
+        rows += [f'source{i},slice{j:03d},{0.1 * (i + 1) + 0.01 * j:.6f},{0.5 - 0.1 * i:.6f},0.3,0.5' for j in range(3, 7)]
     (inter / f'{prefix}_sources.txt').write_text('\n'.join(rows) + '\n')
 elif cmd[0] == 'bash' and 'artifact_scoring' in cmd[2]:
     (pwd / 'outputs').mkdir(exist_ok=True)
@@ -157,11 +158,17 @@ class ParserTests(unittest.TestCase):
     def test_parse_thetas(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'x_sources.txt'
+            empty = '-49.1, 127.5, 0.2, -0.3'
             path.write_text('img, slice, theta0, theta1, eta0, eta1\n'
-                            'source0, slice000, 9, 9, 0, 0\nsource0, slice001, 1, 2, 0, 0\nsource0, slice002, 3, 4, 0, 0\n'
-                            'source1, slice000, 5, 6, 0, 0\n')
-            self.assertEqual(pb.parse_haca3_thetas(path, 3, {0: [0.0, 0.5, 0.5]}), [[2.0, 3.0], [5.0, 6.0], None])
-            self.assertEqual(pb.parse_haca3_thetas(path, 1)[0], [3.0, 4.0])  # median without foreground
+                            + ''.join(f'source{i}, slice00{j}, {empty}\n' for i in (0, 1) for j in (0, 1))
+                            + 'source0, slice002, 1, 2, 0.1, 0.2\nsource0, slice003, 3, 4, 0.3, 0.4\n'
+                            + 'source0, slice004, 50, 60, 0.5, 0.6\nsource1, slice002, 5, 6, 0, 0\n')
+            parsed = pb.parse_haca3_thetas(path, 3)
+            self.assertEqual(parsed[0], {'theta': [3.0, 4.0], 'eta': [0.3, 0.4], 'slices': 3})
+            self.assertEqual(parsed[1]['theta'], [5.0, 6.0])
+            self.assertIsNone(parsed[2])
+            # A repeated code that occurs less often than the background threshold is kept.
+            self.assertEqual(pb.parse_haca3_thetas(path, 1, min_background_rows=5)[0]['slices'], 5)
 
     def test_targets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -279,8 +286,9 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse((self.out / pc.WORK / 'sub-001').exists())
         record = json.loads((self.out / pc.DERIV / 'sub-001/ses-1/anat/sub-001_ses-1_preproc.json').read_text())
         thetas = {s['contrast']: s['theta'] for s in record['scans']}
-        # Sources in file order (FLAIR, T1w); the fake writes no foreground volumes: median over slices.
-        self.assertEqual((thetas['FLAIR'], thetas['T1w']), ([0.115, 0.5], [0.215, 0.4]))
+        # Sources in file order (FLAIR, T1w); empty slices left out, median over the others.
+        self.assertEqual((thetas['FLAIR'], thetas['T1w']), ([0.145, 0.5], [0.245, 0.4]))
+        self.assertEqual({tuple(s['eta']) for s in record['scans']}, {(0.3, 0.5)})
         self.assertFalse(list((self.out / pc.DERIV).rglob('*_harmonized_axial.nii.gz')))
         # Reports
         report = (self.out / pc.QC / 'sub-001' / 'sub-001_preproc_qc.html').read_text()
@@ -300,6 +308,37 @@ class PipelineTests(unittest.TestCase):
         self.targets.write_text(json.dumps({c: [0.6, 0.4] for c in pc.CONTRASTS}))
         self.assertEqual(self.run_pipeline('--haca3-targets', str(self.targets)), 0)
         self.assertEqual([c[0] for c in self.commands()[0][before:]], ['haca3-test'])
+
+    def test_refresh_theta_from_kept_tables(self):
+        self.assertEqual(self.run_pipeline('--haca3-targets', str(self.targets)), 0)
+        anat = self.out / pc.DERIV / 'sub-001' / 'ses-1' / 'anat'
+        marker = anat / 'sub-001_ses-1_preproc.json'
+        record = json.loads(marker.read_text())
+        # Results of version 1.0.0: theta included the empty slices.
+        for scan in record['scans']:
+            scan['theta'] = [-49.112076, 127.509087]
+            scan.pop('eta', None)
+        marker.write_text(json.dumps(record))
+        theta_json = next(anat.glob('haca3-*/theta.json'))
+        theta_json.write_text(json.dumps({s['key']: {'theta': [-49.112076, 127.509087]} for s in record['scans']}))
+        sidecar = self.out / 'sub-001' / 'ses-1' / 'anat' / 'sub-001_ses-1_T1w.json'
+        before = len(self.log.read_text().splitlines())
+        import preproc_qc as pqc
+        pqc.main(['--out-dir', str(self.out), '--refresh-theta'])
+        self.assertEqual(len(self.log.read_text().splitlines()), before)  # no container calls
+        record = json.loads(marker.read_text())
+        self.assertEqual({s['contrast']: s['theta'] for s in record['scans']},
+                         {'FLAIR': [0.145, 0.5], 'T1w': [0.245, 0.4]})
+        self.assertEqual(json.loads(theta_json.read_text())['sub-001_ses-1_T1w']['eta'], [0.3, 0.5])
+        meta = json.loads(sidecar.read_text())['InimPreprocessing']
+        self.assertEqual((meta['Theta'], meta['ThetaMethod']), ([0.245, 0.4], pb.THETA_METHOD))
+        with (self.out / pc.DERIV / 'sub-001' / 'sub-001_preproc_summary.tsv').open() as stream:
+            rows = {r['contrast']: r for r in csv.DictReader(stream, delimiter='\t')}
+        self.assertEqual(rows['T1w']['theta0'], '0.245')
+        self.assertTrue((self.out / pc.QC / 'index.html').exists())
+        # The refreshed record still counts as complete: a rerun calls no container.
+        self.assertEqual(self.run_pipeline('--haca3-targets', str(self.targets)), 0)
+        self.assertEqual(len(self.log.read_text().splitlines()), before)
 
     def test_skip_harmonization_and_missing_target(self):
         self.assertEqual(self.run_pipeline('--skip-harmonization'), 0)

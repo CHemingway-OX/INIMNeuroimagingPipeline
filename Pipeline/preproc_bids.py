@@ -211,8 +211,14 @@ def refresh_thetas(out_root: Path, subjects=None):
             continue
         thetas_file = out_dir / 'theta.json'
         thetas = read_json(thetas_file)
-        for scan, parsed in zip(scans, parse_haca3_thetas(sources[0], len(scans))):
+        image_targets = (image_target_thetas(out_dir, len(scans))
+                         if record.get('settings', {}).get('harmonization', {}) and
+                         record['settings']['harmonization'].get('mode') == 'image' else [None] * len(scans))
+        for scan, parsed, target in zip(scans, parse_haca3_thetas(sources[0], len(scans)), image_targets):
             entry = theta_entry(parsed)
+            if target is not None:
+                entry['target_theta'] = target
+                scan['target_theta'] = target
             thetas.setdefault(scan['key'], {}).update(entry)
             scan['theta'], scan['eta'] = entry['theta'], entry['eta']
             final = scan['files'].get('final')
@@ -229,13 +235,23 @@ def refresh_thetas(out_root: Path, subjects=None):
     return sorted(changed)
 
 
+def image_target_thetas(directory: Path, n_images: int):
+    """Target theta per image (in --out-path order) from the single <first output>_targets.txt that
+    haca3-test writes for all targets of a call (rows target0, target1, ...); None where missing."""
+    files = sorted(Path(directory).glob('*_targets.txt'))
+    parsed = parse_haca3_targets(files[0]) if files else []
+    return [parsed[i] if i < len(parsed) else None for i in range(n_images)]
+
+
 def parse_haca3_targets(targets_txt: Path):
     """[theta of target0, ...] from <prefix>_targets.txt (header img,theta0,theta1,eta0,eta1)."""
-    out = []
+    found = {}
     with Path(targets_txt).open(newline='') as stream:
-        for row in map(_clean_keys, csv.DictReader(stream)):
-            out.append([float(v) for k, v in row.items() if k.lower().startswith('theta') and v != ''])
-    return out
+        for position, row in enumerate(map(_clean_keys, csv.DictReader(stream))):
+            name = row.get('img', '')
+            index = int(name[len('target'):]) if name.startswith('target') and name[6:].isdigit() else position
+            found[index] = [float(v) for k, v in row.items() if k.lower().startswith('theta') and v != '']
+    return [found.get(i) for i in range(max(found) + 1)] if found else []
 
 
 def load_haca3_targets(path):
@@ -555,11 +571,9 @@ class Preprocessor:
         for rec in records:
             if self.targets['mode'] == 'theta':
                 result[rec['key']]['target_theta'] = self.targets['targets'][rec['contrast']]['theta']
-            else:
-                targets_txt = intermediate / f'{rec["key"]}_targets.txt'
-                if targets_txt.exists():
-                    parsed = parse_haca3_targets(targets_txt)
-                    result[rec['key']]['target_theta'] = parsed[0] if parsed else None
+        if self.targets['mode'] == 'image':
+            for rec, theta in zip(records, image_target_thetas(intermediate, len(records))):
+                result[rec['key']]['target_theta'] = theta
         return result
 
     def finalize(self, records, grid: nib.Nifti1Image, template_mask, anat_out: Path):

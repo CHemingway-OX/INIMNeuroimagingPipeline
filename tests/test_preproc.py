@@ -60,9 +60,10 @@ elif cmd[0] == 'haca3-test':
         prefix = Path(out).name.replace('.nii.gz', '')
         save(img.get_fdata() * 2, img.affine, Path(out).parent / f'{prefix}_harmonized_fusion.nii.gz')
         save(img.get_fdata(), img.affine, Path(out).parent / f'{prefix}_harmonized_axial.nii.gz')
-        if values('--target-image'):
-            (inter / f'{prefix}_targets.txt').write_text('img,theta0,theta1,eta0,eta1\ntarget0,0.900000,0.100000,0.3,0.5\n')
     prefix = Path(outs[0]).name.replace('.nii.gz', '')
+    if values('--target-image'):  # one file for all targets, named after the first output
+        (inter / f'{prefix}_targets.txt').write_text('img,theta0,theta1,eta0,eta1\n' + ''.join(
+            f'target{k},{0.9 - 0.1 * k:.6f},0.100000,0.3,0.5\n' for k in range(len(outs))))
     rows = ['img,slice,theta0,theta1,eta0,eta1']
     for i in range(len(sources)):
         rows += ['source%d,slice%03d,-49.112076,127.509087,0.245298,-0.289704' % (i, j) for j in range(3)]  # empty
@@ -365,6 +366,30 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(SystemExit):  # only the T1w sidecar names a manufacturer: no FLAIR left
             mt.main(['--out-dir', str(self.out), '--output', str(output), '--contrasts', 'T1w,FLAIR',
                      '--model', 'x', '--min-n', '1', '--force'])
+
+    def test_image_targets_give_every_image_its_target_theta(self):
+        targets = Path(self.tmp.name) / 'image_targets'
+        for contrast in ('T1w', 'FLAIR'):
+            write_image(targets / f'{contrast}.nii.gz', (20, 20, 20))
+        self.assertEqual(self.run_pipeline('--haca3-targets', str(targets)), 0)
+        anat = self.out / pc.DERIV / 'sub-001' / 'ses-1' / 'anat'
+        marker = anat / 'sub-001_ses-1_preproc.json'
+        record = json.loads(marker.read_text())
+        # Sources and targets in the same order (FLAIR, T1w): rows target0, target1 of one file.
+        expected = {'FLAIR': [0.9, 0.1], 'T1w': [0.8, 0.1]}
+        self.assertEqual({s['contrast']: s['target_theta'] for s in record['scans']}, expected)
+        self.assertEqual(len(list(anat.glob('haca3-head-*/*_targets.txt'))), 1)
+        # Results written before the fix had a target only for the first image: --refresh-theta repairs them.
+        for scan in record['scans'][1:]:
+            scan['target_theta'] = None
+        marker.write_text(json.dumps(record))
+        import preproc_qc as pqc
+        pqc.main(['--out-dir', str(self.out), '--refresh-theta'])
+        record = json.loads(marker.read_text())
+        self.assertEqual({s['contrast']: s['target_theta'] for s in record['scans']}, expected)
+        with (self.out / pc.DERIV / 'sub-001' / 'sub-001_preproc_summary.tsv').open() as stream:
+            rows = {r['contrast']: r for r in csv.DictReader(stream, delimiter='\t')}
+        self.assertEqual((rows['T1w']['target_theta0'], rows['FLAIR']['target_theta0']), ('0.8', '0.9'))
 
     def test_skip_harmonization_and_missing_target(self):
         self.assertEqual(self.run_pipeline('--skip-harmonization'), 0)

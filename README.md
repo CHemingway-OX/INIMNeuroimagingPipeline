@@ -353,6 +353,12 @@ and contrast-enhanced T1w (`ce-` entity or "gadolinium" in the name) are not car
   whose θ still included the empty slices (θ₁ identical for every image) are corrected without
   rerunning HACA3+: `pixi run --locked preproc-qc --out-dir OUT --bids-dir BIDS --template TEMPLATE
   --refresh-theta` (rewrites theta.json, the session records, sidecars and all reports).
+* **θ targets from a reference group**: `python scripts/make_haca3_theta_targets.py --out-dir OUT
+  --model Prisma --output haca3_targets.json` takes, per contrast, the median θ and η of the reference
+  images (filters: scanner model, `--subjects`, `--sessions`, `--exclude`; artifact-flagged images are
+  left out) and as `norm` the median 95th intensity percentile of their skull-stripped inputs. It also
+  writes `haca3_targets_images.tsv` (every image used) and prints n and MAD per contrast. Point
+  `HACA3_TARGETS` at the JSON.
 * **Output**: `sub-*/ses-*/anat/<input file name>.nii.gz` (harmonized, skull-stripped, MNI grid) with
   the input sidecar plus `SkullStripped`, `Sources`, `SpatialReference` and `InimPreprocessing`
   (steps, super-resolution decision, θ, artifact score, container versions). `dataset_description.json`,

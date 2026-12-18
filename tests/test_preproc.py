@@ -340,6 +340,26 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.run_pipeline('--haca3-targets', str(self.targets)), 0)
         self.assertEqual(len(self.log.read_text().splitlines()), before)
 
+    def test_theta_targets_from_reference_group(self):
+        self.assertEqual(self.run_pipeline('--haca3-targets', str(self.targets)), 0)
+        sys.path.insert(0, str(Path(pb.__file__).resolve().parents[1] / 'scripts'))
+        import make_haca3_theta_targets as mt
+        output = Path(self.tmp.name) / 'theta_targets.json'
+        mt.main(['--out-dir', str(self.out), '--output', str(output), '--contrasts', 'T1w,FLAIR', '--min-n', '1'])
+        written = json.loads(output.read_text())
+        self.assertEqual(written['T1w']['theta'], [0.245, 0.4])
+        self.assertEqual(written['FLAIR']['eta'], [0.3, 0.5])
+        self.assertEqual(written['T1w']['norm'], 100.0)  # p95 of the fake brain image (brain fills ~20 %)
+        loaded = pb.load_haca3_targets(output)
+        self.assertEqual((loaded['mode'], sorted(loaded['targets'])), ('theta', ['FLAIR', 'T1w']))
+        with output.with_name('theta_targets_images.tsv').open() as stream:
+            self.assertEqual(len(list(csv.DictReader(stream, delimiter='\t'))), 2)
+        with self.assertRaises(SystemExit):  # existing output
+            mt.main(['--out-dir', str(self.out), '--output', str(output), '--min-n', '1'])
+        with self.assertRaises(SystemExit):  # only the T1w sidecar names a manufacturer: no FLAIR left
+            mt.main(['--out-dir', str(self.out), '--output', str(output), '--contrasts', 'T1w,FLAIR',
+                     '--model', 'x', '--min-n', '1', '--force'])
+
     def test_skip_harmonization_and_missing_target(self):
         self.assertEqual(self.run_pipeline('--skip-harmonization'), 0)
         self.assertNotIn('haca3-test', [c[0] for c in self.commands()[0]])

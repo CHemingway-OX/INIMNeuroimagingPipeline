@@ -329,8 +329,8 @@ and contrast-enhanced T1w (`ce-` entity or "gadolinium" in the name) are not car
 | N4 bias field correction | ANTs (antspyx) | pixi environment |
 | Super-resolution, only 2D images with anisotropic voxels | [ECLARE](https://github.com/sremedios/eclare) | container, GPU |
 | Rigid registration to MNI152NLin2009aAsym, 1 mm 192×224×192 | ANTs | pixi environment |
-| Brain extraction | [HD-BET](https://github.com/MIC-DKFZ/HD-BET) | container, GPU |
-| Contrast harmonization, all images of a session as sources | [HACA3+](https://github.com/shays15/haca3-plus) | container, GPU |
+| Brain mask for QC (images are not skull-stripped) | [HD-BET](https://github.com/MIC-DKFZ/HD-BET) | container, GPU |
+| Contrast harmonization of the head images, all images of a session as sources | [HACA3+](https://github.com/shays15/haca3-plus) | container, GPU |
 
 * **Super-resolution** runs when the image is not declared `MRAcquisitionType: 3D` in its sidecar, the
   slice spacing is at least `--sr-min-slice` (1.5 mm) and slice/in-plane spacing is at least
@@ -344,9 +344,19 @@ and contrast-enhanced T1w (`ce-` entity or "gadolinium" in the name) are not car
   preprocessed target images `T1w.nii.gz`, `T2w.nii.gz`, `FLAIR.nii.gz`, `PDw.nii.gz`, or a JSON file
   `{"T1w": [θ1, θ2], ...}` (optional `"eta"`, `"norm"`). To build image targets from a reference
   session (e.g. a good scan from the main scanner), run that subject with `--skip-harmonization` and
-  copy its `derivatives/inim_preproc/.../*_space-MNI152NLin2009aAsym_desc-brain_<contrast>.nii.gz`
+  copy its `derivatives/inim_preproc/.../*_space-MNI152NLin2009aAsym_desc-registered_<contrast>.nii.gz`
   into the target directory under the contrast name. Changing the targets later recomputes only the
   harmonization.
+* **No skull stripping before HACA3+**: HACA3+ was trained on head images (it removes only the
+  background outside the head itself). Skull-stripped input, as in version 1.0.0, gave patchy,
+  implausible contrast even when an image was harmonized to itself, and θ values that barely separate
+  the contrasts. Since 1.1.0 HACA3+ gets the registered head images and the outputs keep the skull;
+  the HD-BET mask is kept in the derivatives for QC (brain volume, overlap with the template mask) and
+  for downstream use. Sessions of 1.0.0 are recomputed on the next run (in an output directory that
+  still holds their derivatives, N4, ECLARE and registration are reused; the workstation driver
+  uploads only raw data, so there everything runs again: `--reset` the subjects). Image targets must
+  be the registered head images (`desc-registered`; those of 1.0.0 are unchanged and can be used); θ
+  targets must be rebuilt from 1.1.0 results.
 * **θ in the reports** is the median over the non-background axial slices of HACA3+'s per-slice table
   (`haca3-*/*_sources.txt`, kept beside the harmonized images); empty slices all get the same code and
   are left out. Target θ (image mode) is HACA3+'s own mean over a central slab of 20 slices. Results
@@ -356,10 +366,10 @@ and contrast-enhanced T1w (`ce-` entity or "gadolinium" in the name) are not car
 * **θ targets from a reference group**: `python scripts/make_haca3_theta_targets.py --out-dir OUT
   --model Prisma --output haca3_targets.json` takes, per contrast, the median θ and η of the reference
   images (filters: scanner model, `--subjects`, `--sessions`, `--exclude`; artifact-flagged images are
-  left out) and as `norm` the median 95th intensity percentile of their skull-stripped inputs. It also
+  left out) and as `norm` the median 95th intensity percentile of their registered head images. It also
   writes `haca3_targets_images.tsv` (every image used) and prints n and MAD per contrast. Point
   `HACA3_TARGETS` at the JSON.
-* **Output**: `sub-*/ses-*/anat/<input file name>.nii.gz` (harmonized, skull-stripped, MNI grid) with
+* **Output**: `sub-*/ses-*/anat/<input file name>.nii.gz` (harmonized head image, not skull-stripped, MNI grid) with
   the input sidecar plus `SkullStripped`, `Sources`, `SpatialReference` and `InimPreprocessing`
   (steps, super-resolution decision, θ, artifact score, container versions). `dataset_description.json`,
   `participants.tsv` and `sub-*_sessions.tsv` are copied. Intermediate images (N4, bias field, ECLARE,

@@ -9,7 +9,7 @@ Pipeline/preproc_bids.py and writes
 The page shows the HACA3+ theta values of all images of the subject (as in Zuo et al. 2023,
 doi:10.1016/j.compmedimag.2023.102285), the artifact severity scores with flagged images
 highlighted, and per image the raw image, the bias field, the super-resolved image (2D
-acquisitions), the registration, the brain mask and the harmonized result.
+acquisitions), the registration, the brain mask (QC only) and the harmonized result.
 
   pixi run --locked preproc-qc --out-dir OUT --bids-dir BIDS --subjects 001 --template TEMPLATE
 
@@ -120,7 +120,7 @@ def scan_figure(rec, out_root: Path, bids: Path | None, template_mask):
         axes[row, 0].set_title(title, loc='left', fontsize=10)
     # Intensity distributions in the brain before and after harmonization (each scaled to its 95th percentile).
     ax = axes[-1, 0]
-    for label, key, color in (('brain extracted', 'brain', '#64748b'), ('output', 'final', pc.COLORS[rec['contrast']])):
+    for label, key, color in (('registered (input)', 'registered', '#64748b'), ('output', 'final', pc.COLORS[rec['contrast']])):
         if key in files and files[key].exists() and mask is not None:
             data, _ = canonical(files[key])
             values = data[(mask > 0) & (data > 0)] if data.shape == mask.shape else data[data > 0]

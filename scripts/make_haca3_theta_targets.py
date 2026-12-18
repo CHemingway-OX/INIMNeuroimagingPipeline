@@ -4,9 +4,12 @@
 For every contrast, the target is the median over the reference images of
   theta, eta  as recorded per image by Pipeline/preproc_bids.py (theta.json / session records; run
               `preproc-qc --refresh-theta` first on results without eta), and
-  norm        the 95th intensity percentile of the skull-stripped MNI image that HACA3+ received
-              (desc-brain_<contrast>), computed like haca3-test does for a target image, so harmonized
-              images keep the intensity scale of the reference group.
+  norm        the 95th intensity percentile of the registered head image that HACA3+ received
+              (desc-registered_<contrast>), computed like haca3-test does for a target image, so
+              harmonized images keep the intensity scale of the reference group.
+
+Use results of pipeline version 1.1.0 or later: earlier versions gave HACA3+ skull-stripped images,
+whose theta values do not separate the contrasts.
 
 The reference group is chosen with filters on the output sidecars and session records, e.g. one
 scanner model and protocol; images flagged by the artifact score are left out unless
@@ -40,6 +43,13 @@ def read_json(path):
 
 def split(value):
     return [v.strip() for v in value.split(',') if v.strip()] if value else []
+
+
+def version_tuple(value):
+    try:
+        return tuple(int(v) for v in str(value).split('.')[:3])
+    except ValueError:
+        return (0,)
 
 
 def p95(path):
@@ -77,14 +87,17 @@ def collect(out_root, contrasts, model=None, subjects=(), sessions=(), exclude=(
             if not scan.get('theta') or not scan.get('eta'):
                 skipped.append((key, 'no theta/eta (harmonization skipped, or run preproc-qc --refresh-theta)'))
                 continue
-            brain = scan.get('files', {}).get('brain')
-            if not brain or not (out_root / brain).exists():
-                skipped.append((key, 'skull-stripped image missing'))
+            if version_tuple(record.get('settings', {}).get('version')) < (1, 1, 0):
+                skipped.append((key, 'pipeline version < 1.1.0 (skull-stripped HACA3+ input); rerun it'))
+                continue
+            registered = scan.get('files', {}).get('registered')
+            if not registered or not (out_root / registered).exists():
+                skipped.append((key, 'registered image missing'))
                 continue
             used.append({'key': key, 'subject': sub, 'session': ses, 'contrast': scan['contrast'],
                          'scanner': scanner, 'acquisition': scan.get('acquisition', ''),
                          'theta': [float(v) for v in scan['theta']], 'eta': [float(v) for v in scan['eta']],
-                         'norm': round(p95(out_root / brain), 3), 'artifact_score': scan.get('artifact_score')})
+                         'norm': round(p95(out_root / registered), 3), 'artifact_score': scan.get('artifact_score')})
     return used, skipped
 
 

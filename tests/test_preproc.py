@@ -266,6 +266,11 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(all('--nv' in c for c in calls))
         haca = commands[tools.index('haca3-test')]
         self.assertEqual(haca.count('--in-path'), 2)
+        # HACA3+ gets the registered head images, not skull-stripped ones (version 1.1.0).
+        self.assertTrue(all('_desc-registered_' in a for i, a in enumerate(haca[1:], 1) if haca[i - 1] == '--in-path'))
+        self.assertFalse(list((self.out / pc.DERIV).rglob('*_desc-brain_*.nii.gz')))
+        self.assertTrue(list((self.out / pc.DERIV).rglob('*brain_mask.nii.gz')))
+        self.assertTrue(all(p.name.startswith('haca3-head-') for p in (self.out / pc.DERIV).rglob('haca3-*') if p.is_dir()))
         self.assertEqual(haca.count('--target-theta'), 2)
         self.assertIn('/opt/haca3-plus/harmonization.pt', haca)
         # New BIDS dataset: harmonized images under the original names, no other modalities.
@@ -276,9 +281,10 @@ class PipelineTests(unittest.TestCase):
         final = nib.load(str(anat / 'sub-001_ses-1_T1w.nii.gz'))
         self.assertEqual(final.shape, pb.GRID_SHAPE)
         self.assertEqual(int(final.header['sform_code']), 4)
-        self.assertEqual(float(final.get_fdata().max()), 200.0)  # fake HACA3+ doubles the brain image
+        self.assertEqual(float(final.get_fdata().max()), 200.0)  # fake HACA3+ doubles the registered image
         sidecar = json.loads((anat / 'sub-001_ses-1_FLAIR.json').read_text())
-        self.assertTrue(sidecar['SkullStripped'] and sidecar['InimPreprocessing']['SuperResolution'])
+        self.assertFalse(sidecar['SkullStripped'])
+        self.assertTrue(sidecar['InimPreprocessing']['SuperResolution'])
         self.assertEqual(sidecar['MRAcquisitionType'], '2D')
         self.assertTrue((self.out / 'dataset_description.json').exists())
         self.assertTrue((self.out / 'participants.tsv').exists())
@@ -349,7 +355,7 @@ class PipelineTests(unittest.TestCase):
         written = json.loads(output.read_text())
         self.assertEqual(written['T1w']['theta'], [0.245, 0.4])
         self.assertEqual(written['FLAIR']['eta'], [0.3, 0.5])
-        self.assertEqual(written['T1w']['norm'], 100.0)  # p95 of the fake brain image (brain fills ~20 %)
+        self.assertEqual(written['T1w']['norm'], 100.0)  # p95 of the fake registered image (head fills ~20 %)
         loaded = pb.load_haca3_targets(output)
         self.assertEqual((loaded['mode'], sorted(loaded['targets'])), ('theta', ['FLAIR', 'T1w']))
         with output.with_name('theta_targets_images.tsv').open() as stream:

@@ -7,13 +7,16 @@ Per image of a supported contrast (T1w, T2w, FLAIR, PDw; contrast-enhanced T1w i
   3. rigid registration to MNI152NLin2009aAsym (ANTs), resampled to the 1 mm 192x224x192 grid
      HACA3+ expects; every image goes to the session's reference image (T1w if available),
      the reference image to the template, and both transforms are applied in one resampling
-  4. brain extraction (HD-BET)
-  5. contrast harmonization (HACA3+), all images of a session as sources
+  4. brain mask (HD-BET), for QC (brain volume, overlap with the template mask) only; the images
+     are not skull-stripped: HACA3+ was trained on head images and produces patchy, implausible
+     contrast on skull-stripped input
+  5. contrast harmonization (HACA3+) of the registered head images, all images of a session as
+     sources; HACA3+ removes the background outside the head itself
 plus the artifact severity score of the raw image (artifact_scoring) and the HACA3+ contrast
 code theta of every image for the QC report.
 
 Output (--out-dir, a new BIDS dataset, never inside the input dataset):
-  sub-*/[ses-*/]anat/<input name>.nii.gz + .json      harmonized images, same names as the input
+  sub-*/[ses-*/]anat/<input name>.nii.gz + .json      harmonized head images, same names as the input
   derivatives/inim_preproc/sub-*/...                   intermediate images, transforms, tables
   derivatives/inim_preproc/qc/sub-*/*_preproc_qc.html  report per subject, all sessions and contrasts
 
@@ -44,7 +47,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'hpc'))
 import preproc_common as pc  # noqa: E402  (standard library only, shared with the workstation driver)
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'  # 1.1.0: HACA3+ on head images, outputs not skull-stripped
 GRID_SHAPE = (192, 224, 192)
 HACA3_MODEL = '/opt/haca3-plus/harmonization.pt'
 HACA3_FUSION = '/opt/haca3-plus/fusion.pt'
@@ -470,8 +473,9 @@ class Preprocessor:
     def brain_extraction(self, records, d: Path):
         for rec in records:
             rec['files']['mask'] = d / f'{rec["prefix"]}_space-{pc.SPACE}_desc-{rec["contrast"]}brain_mask.nii.gz'
-            rec['files']['brain'] = d / f'{rec["prefix"]}_space-{pc.SPACE}_desc-brain_{rec["contrast"]}.nii.gz'
-        todo = [r for r in records if not (r['files']['mask'].exists() and r['files']['brain'].exists())]
+            # Skull-stripped images of version 1.0.0 are no longer used.
+            (d / f'{rec["prefix"]}_space-{pc.SPACE}_desc-brain_{rec["contrast"]}.nii.gz').unlink(missing_ok=True)
+        todo = [r for r in records if not r['files']['mask'].exists()]
         if not todo:
             return
         work = self.work / 'hdbet'
@@ -484,9 +488,7 @@ class Preprocessor:
                        [work], work)
         for rec in todo:
             mask_img = nib.load(str(work / 'out' / f'{rec["key"]}_bet.nii.gz'))
-            brain_img = nib.load(str(work / 'out' / f'{rec["key"]}.nii.gz'))
             save_nifti(np.asanyarray(mask_img.dataobj) > 0, mask_img.affine, rec['files']['mask'], dtype=np.uint8)
-            save_nifti(brain_img.get_fdata(dtype=np.float32), brain_img.affine, rec['files']['brain'])
         shutil.rmtree(work, ignore_errors=True)
 
     def harmonize(self, records, d: Path):
@@ -494,7 +496,7 @@ class Preprocessor:
         missing = sorted({r['contrast'] for r in records} - set(targets))
         if missing:
             raise DataProblem(f'no HACA3+ target for {", ".join(missing)} in {self.targets["source"]}')
-        out_dir = d / f'haca3-{self.targets["digest"]}'
+        out_dir = d / f'haca3-head-{self.targets["digest"]}'  # 'head': input not skull-stripped (1.1.0)
         for rec in records:
             rec['files']['harmonized'] = out_dir / f'{rec["key"]}_harmonized_fusion.nii.gz'
         thetas_file = out_dir / 'theta.json'
@@ -505,7 +507,7 @@ class Preprocessor:
             out_dir.mkdir(parents=True)
             cmd, binds = ['haca3-test'], [out_dir, work, d]
             for rec in records:
-                cmd += ['--in-path', rec['files']['brain']]
+                cmd += ['--in-path', rec['files']['registered']]
             for rec in records:
                 target = targets[rec['contrast']]
                 if mode == 'image':
@@ -523,6 +525,9 @@ class Preprocessor:
                 if not rec['files']['harmonized'].exists():
                     raise RuntimeError(f'HACA3+ wrote no {rec["files"]["harmonized"].name}')
             write_json(thetas_file, self.read_thetas(records, work / 'intermediate', out_dir))
+            for stale in d.glob('haca3-*'):  # results of version 1.0.0 (skull-stripped input)
+                if stale.is_dir() and not stale.name.startswith('haca3-head-'):
+                    shutil.rmtree(stale, ignore_errors=True)
             # Keep the theta tables; the 224^3 intermediate volumes are large and only needed here.
             for name in (out_dir.glob('*_harmonized_axial.nii.gz'), out_dir.glob('*_harmonized_coronal.nii.gz'),
                          out_dir.glob('*_harmonized_sagittal.nii.gz')):
@@ -559,13 +564,13 @@ class Preprocessor:
 
     def finalize(self, records, grid: nib.Nifti1Image, template_mask, anat_out: Path):
         for rec in records:
-            source = (rec['files'].get('harmonized') if self.targets else None) or rec['files']['brain']
+            source = (rec['files'].get('harmonized') if self.targets else None) or rec['files']['registered']
             image = nib.load(str(source))
             data = image.get_fdata(dtype=np.float32)
             if data.shape != GRID_SHAPE:
                 raise RuntimeError(f'{source.name}: shape {data.shape}, expected {GRID_SHAPE}')
-            mask = np.asanyarray(nib.load(str(rec['files']['mask'])).dataobj) > 0
-            data = np.where(mask, np.clip(data, 0, None), 0)
+            mask = np.asanyarray(nib.load(str(rec['files']['mask'])).dataobj) > 0  # QC only, not applied
+            data = np.clip(data, 0, None)
             header = nib.Nifti1Header()
             header.set_xyzt_units('mm')
             final = anat_out / (pc.strip_nii(Path(rec['source']).name) + '.nii.gz')
@@ -589,7 +594,7 @@ class Preprocessor:
                                         and rec['artifact_score'] > threshold)
             sidecar = read_json(pc.sidecar(self.bids / rec['source']))
             sidecar.update({
-                'SkullStripped': True,
+                'SkullStripped': False,
                 'Sources': [f'bids:raw:{rec["source"]}'],
                 'SpatialReference': {'Space': pc.SPACE, 'Resolution': '1 mm isotropic, 192x224x192',
                                      'Template': self.template.name},
@@ -597,7 +602,8 @@ class Preprocessor:
                     'Version': VERSION,
                     'Steps': ['N4BiasFieldCorrection (ANTs)']
                     + (['ECLARE super-resolution'] if rec['super_resolution'] else [])
-                    + ['rigid registration (ANTs)', 'HD-BET'] + (['HACA3+'] if self.targets else []),
+                    + ['rigid registration (ANTs)', 'HD-BET brain mask (QC only, not applied)']
+                    + (['HACA3+ (head image input)'] if self.targets else []),
                     'SuperResolution': rec['super_resolution'], 'SuperResolutionDecision': rec['sr_reason'],
                     'RegistrationReference': rec['reference'], 'Harmonized': bool(self.targets),
                     'HarmonizationTarget': rec.get('harmonization_target'), 'Theta': rec.get('theta'),
@@ -726,7 +732,7 @@ def parse_args(argv=None):
     p.add_argument('--haca3-targets', type=Path,
                    help='Directory with <contrast>.nii.gz target images or a JSON file with target theta per contrast.')
     p.add_argument('--skip-harmonization', action='store_true',
-                   help='Stop after brain extraction (e.g. to create HACA3+ target images).')
+                   help='Stop after registration and brain mask (e.g. to create HACA3+ target images).')
     p.add_argument('--artifact-threshold', type=float,
                    help='Flag images whose artifact score exceeds this value in the report.')
     p.add_argument('--sr-min-slice', type=float, default=1.5,

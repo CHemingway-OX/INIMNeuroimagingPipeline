@@ -271,6 +271,13 @@ def load_haca3_targets(path):
         digest_source = b''.join(Path(targets[c]).read_bytes() for c in sorted(targets))
     elif path.is_file():
         raw = json.loads(path.read_text())
+        provenance = raw.pop('_provenance', None)
+        if not (isinstance(provenance, dict) and str(provenance.get('method', '')).startswith('haca3-test target')):
+            log.warning('%s: theta targets without HACA3+ target-code provenance. Only theta/eta that haca3-test '
+                        'computed for a target image give the intended contrast; values taken from the source '
+                        'codes (*_sources.txt, report theta, the first make_haca3_theta_targets.py) gave T1w '
+                        'images FLAIR contrast. Prefer image targets or scripts/make_haca3_theta_targets.py.',
+                        path)
         for contrast, value in raw.items():
             if contrast not in pc.CONTRASTS:
                 raise SystemExit(f'{path}: unknown contrast {contrast!r}; use {", ".join(pc.CONTRASTS)}')

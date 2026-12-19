@@ -359,16 +359,24 @@ and contrast-enhanced T1w (`ce-` entity or "gadolinium" in the name) are not car
   targets must be rebuilt from 1.1.0 results.
 * **θ in the reports** is the median over the non-background axial slices of HACA3+'s per-slice table
   (`haca3-*/*_sources.txt`, kept beside the harmonized images); empty slices all get the same code and
-  are left out. Target θ (image mode) is HACA3+'s own mean over a central slab of 20 slices. Results
+  are left out. Target θ (image mode) is HACA3+'s own code for the target image, from its target
+  encoding; source and target codes are not interchangeable (see θ targets below). Results
   whose θ still included the empty slices (θ₁ identical for every image) are corrected without
   rerunning HACA3+: `pixi run --locked preproc-qc --out-dir OUT --bids-dir BIDS --template TEMPLATE
   --refresh-theta` (rewrites theta.json, the session records, sidecars and all reports).
-* **θ targets from a reference group**: `python scripts/make_haca3_theta_targets.py --out-dir OUT
-  --model Prisma --output haca3_targets.json` takes, per contrast, the median θ and η of the reference
-  images (filters: scanner model, `--subjects`, `--sessions`, `--exclude`; artifact-flagged images are
-  left out) and as `norm` the median 95th intensity percentile of their registered head images. It also
-  writes `haca3_targets_images.tsv` (every image used) and prints n and MAD per contrast. Point
-  `HACA3_TARGETS` at the JSON.
+* **Image targets are the supported way to harmonize.** A θ JSON works only with the θ and η that
+  HACA3+ computes for a target image (`haca3-*/*_targets.txt`). The per-slice source codes
+  (`*_sources.txt`, the θ in the reports) are encoded differently: in a self-harmonization test no
+  summary of them (median, central slab, any 20-slice window) reproduced the target η, and cohort
+  medians put T1w and FLAIR so close that harmonized T1w images got FLAIR contrast. Do not build θ
+  targets from report values; JSON files from the first version of `make_haca3_theta_targets.py`
+  (medians over a reference group) are wrong, and the pipeline warns about any θ JSON that lacks the
+  provenance entry written by the current script.
+* **θ JSON from image targets**: after a run with image targets, `python
+  scripts/make_haca3_theta_targets.py --out-dir OUT --target-dir LOCAL_COPY_OF_TARGETS --output
+  haca3_targets.json` writes HACA3+'s target codes of those images (median over the sessions, spread
+  printed) and the targets' 95th percentile as `norm`. It gives the same harmonization as the image
+  targets; the target directory must be byte-identical to the one on the HPC (checked by digest).
 * **Output**: `sub-*/ses-*/anat/<input file name>.nii.gz` (harmonized head image, not skull-stripped, MNI grid) with
   the input sidecar plus `SkullStripped`, `Sources`, `SpatialReference` and `InimPreprocessing`
   (steps, super-resolution decision, θ, artifact score, container versions). `dataset_description.json`,

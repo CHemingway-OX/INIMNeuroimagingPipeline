@@ -347,25 +347,37 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.run_pipeline('--haca3-targets', str(self.targets)), 0)
         self.assertEqual(len(self.log.read_text().splitlines()), before)
 
-    def test_theta_targets_from_reference_group(self):
-        self.assertEqual(self.run_pipeline('--haca3-targets', str(self.targets)), 0)
+    def test_theta_targets_from_image_target_codes(self):
+        targets = Path(self.tmp.name) / 'image_targets'
+        for contrast in ('T1w', 'FLAIR'):
+            write_image(targets / f'{contrast}.nii.gz', (20, 20, 20))
+        self.assertEqual(self.run_pipeline('--haca3-targets', str(targets)), 0)
         sys.path.insert(0, str(Path(pb.__file__).resolve().parents[1] / 'scripts'))
         import make_haca3_theta_targets as mt
         output = Path(self.tmp.name) / 'theta_targets.json'
-        mt.main(['--out-dir', str(self.out), '--output', str(output), '--contrasts', 'T1w,FLAIR', '--min-n', '1'])
+        mt.main(['--out-dir', str(self.out), '--target-dir', str(targets), '--output', str(output),
+                 '--contrasts', 'T1w,FLAIR'])
         written = json.loads(output.read_text())
-        self.assertEqual(written['T1w']['theta'], [0.245, 0.4])
-        self.assertEqual(written['FLAIR']['eta'], [0.3, 0.5])
-        self.assertEqual(written['T1w']['norm'], 100.0)  # p95 of the fake registered image (head fills ~20 %)
-        loaded = pb.load_haca3_targets(output)
+        # HACA3+'s target rows (FLAIR target0, T1w target1), not the source codes of the reports.
+        self.assertEqual((written['FLAIR']['theta'], written['T1w']['theta']), ([0.9, 0.1], [0.8, 0.1]))
+        self.assertEqual(written['T1w']['eta'], [0.3, 0.5])
+        self.assertEqual(written['T1w']['norm'], 100.0)  # p95 of the target image (cube fills 12.5 %)
+        self.assertTrue(written['_provenance']['method'].startswith('haca3-test target'))
+        with self.assertNoLogs('preproc', level='WARNING'):
+            loaded = pb.load_haca3_targets(output)
         self.assertEqual((loaded['mode'], sorted(loaded['targets'])), ('theta', ['FLAIR', 'T1w']))
-        with output.with_name('theta_targets_images.tsv').open() as stream:
-            self.assertEqual(len(list(csv.DictReader(stream, delimiter='\t'))), 2)
         with self.assertRaises(SystemExit):  # existing output
-            mt.main(['--out-dir', str(self.out), '--output', str(output), '--min-n', '1'])
-        with self.assertRaises(SystemExit):  # only the T1w sidecar names a manufacturer: no FLAIR left
-            mt.main(['--out-dir', str(self.out), '--output', str(output), '--contrasts', 'T1w,FLAIR',
-                     '--model', 'x', '--min-n', '1', '--force'])
+            mt.main(['--out-dir', str(self.out), '--target-dir', str(targets), '--output', str(output)])
+        other = Path(self.tmp.name) / 'other_targets'
+        for contrast in ('T1w', 'FLAIR'):
+            write_image(other / f'{contrast}.nii.gz', (20, 20, 20), value=50.0)
+        with self.assertRaises(SystemExit):  # different images: no session was harmonized with them
+            mt.main(['--out-dir', str(self.out), '--target-dir', str(other), '--output', str(output),
+                     '--contrasts', 'T1w,FLAIR', '--force'])
+
+    def test_theta_json_without_provenance_warns(self):
+        with self.assertLogs('preproc', level='WARNING'):
+            pb.load_haca3_targets(self.targets)
 
     def test_image_targets_give_every_image_its_target_theta(self):
         targets = Path(self.tmp.name) / 'image_targets'

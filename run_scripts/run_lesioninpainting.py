@@ -178,7 +178,19 @@ def process_LIT(dirs, LST_dir, out_dir, dilate = 1, vox_size = 1.0):
                 if os.path.exists(seg_file):
                     print(f'{datetime.datetime.now()} sub-{subID}_ses-{sesID}: lesion inpainting already done, skip and proceed to next case...')
                     continue
-                
+
+                if not (mask_image.numpy() > 0).any():
+                    if (moving.numpy() > 0).any():
+                        # Lesions in FLAIR space that miss the T1w grid: wrong or outdated transforms/images.
+                        raise ValueError(
+                            f'sub-{subID}_ses-{sesID}: the LST-AI lesion mask has lesions in FLAIR space but none '
+                            'after transformation to the T1w image; check that the LST-AI results belong to the '
+                            'current images and that the registration is correct')
+                    # FS-LIT rejects empty masks, and without lesions there is nothing to inpaint.
+                    print(f'{datetime.datetime.now()} sub-{subID}_ses-{sesID}: WARNING LST-AI found no lesions, '
+                          'skipping FS-LIT for this session', flush=True)
+                    continue
+
                 run_lit_container(lit_t1, mask_image_path, deriv_ses, dilate)
 
                 inpainting_dir = os.path.join(deriv_ses, "inpainting_volumes")

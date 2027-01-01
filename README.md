@@ -165,6 +165,8 @@ python3 hpc/cohort_driver.py ... --retry-failed    # queue failed subjects again
 * Defaults `--gpu-time 08:00:00` (the jobs-gpu maximum) and `--cpu-time 06:00:00`.
   FS-LIT took 12-79 min per session in the pilot, depending on the image grid;
   LST-AI about 3-4 min per session.
+* Sessions in which LST-AI finds no lesions are skipped by FS-LIT with a warning in the
+  log; they have no inpainted image, and the QC report shows it as missing.
 * FS-LIT runs on 1 mm isotropic inputs: finer T1w images are resampled first,
   because FS-LIT otherwise conforms to the smallest voxel size isotropically
   (0.31 mm in-plane T1w images exceeded 40 GB of GPU memory and the 8 h limit).

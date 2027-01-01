@@ -385,6 +385,57 @@ class ContainerTests(unittest.TestCase):
         self.assertEqual(out.getvalue().count('WARNING no FLAIR image, skipping FS-LIT'), 2)
         self.assertEqual(len(self.calls()), 1)  # no LIT container started
 
+    def lit_session(self, ses, lesion, shift=0.0):
+        """T1w, FLAIR, LST-AI lesion mask and affines of one session; shift (mm) moves FLAIR off the T1w grid."""
+        import ants
+        import numpy as np
+        prefix = f'sub-009_ses-{ses}'
+        anat = self.base / 'litbids' / 'sub-009' / f'ses-{ses}' / 'anat'
+        lst = self.base / 'litlst' / 'sub-009' / f'ses-{ses}'
+        for d in (anat, lst / 'anat', lst / 'temp'):
+            d.mkdir(parents=True)
+        image = np.random.rand(20, 20, 20).astype('float32')
+        for contrast in ('T1w', 'FLAIR'):
+            ants.image_write(ants.from_numpy(image), str(anat / f'{prefix}_{contrast}.nii.gz'))
+        mask = np.zeros((20, 20, 20), 'float32')
+        if lesion:
+            mask[8:11, 8:11, 8:11] = 1
+        ants.image_write(ants.from_numpy(mask), str(lst / 'anat' / f'{prefix}_space-FLAIR_label-lesion_mask.nii.gz'))
+        flair = np.eye(4)
+        flair[0, 3] = shift
+        np.savetxt(lst / 'temp' / f'{prefix}_affine_flair_to_mni.mat', flair)
+        np.savetxt(lst / 'temp' / f'{prefix}_affine_t1w_to_mni.mat', np.eye(4))
+
+    def run_lit_sessions(self):
+        """(log text, sessions that reached the FS-LIT container)."""
+        import contextlib
+        import io
+        import run_lesioninpainting as lit
+        started, out = [], io.StringIO()
+
+        def fake(t1, mask, output, dilate):
+            started.append(Path(t1).name.split('_')[1])
+            for name in ('result', 'mask', 'masked_image', 'original_image'):
+                path = Path(output) / 'inpainting_volumes' / f'inpainting_{name}.nii.gz'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+        with patch.object(lit, 'run_lit_container', fake), contextlib.redirect_stdout(out):
+            lit.process_LIT([str(self.base / 'litbids' / 'sub-009')], str(self.base / 'litlst'), str(self.base / 'litout'))
+        return out.getvalue(), started
+
+    def test_lit_skips_sessions_without_lesions(self):
+        self.lit_session(1, lesion=False)
+        self.lit_session(2, lesion=True)
+        log, started = self.run_lit_sessions()
+        self.assertEqual(started, ['ses-2'])  # the lesion-free session does not stop the others
+        self.assertIn('sub-009_ses-1: WARNING LST-AI found no lesions, skipping FS-LIT', log)
+        self.assertNotIn('sub-009_ses-2: WARNING', log)
+
+    def test_lit_fails_if_lesions_miss_the_t1w_grid(self):
+        self.lit_session(1, lesion=True, shift=500.0)
+        with self.assertRaisesRegex(ValueError, 'none after transformation to the T1w image'):
+            self.run_lit_sessions()
+
     def test_lst_annotation_only_requires_lst_outputs(self):
         result = self.run_cli([sys.executable, 'run_scripts/run_lst_docker.py', '-i', str(self.bids),
                                '--subjects', '001', '--annotation_only'], HDBET_HOME='/nonexistent')
